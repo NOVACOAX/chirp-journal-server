@@ -1,0 +1,42 @@
+# Chirp Journal server behind Caddy, which gets and renews an HTTPS
+# certificate for CHIRP_DOMAIN by itself. Copy .env.example to .env first.
+#
+#   docker compose up -d
+#
+# Without a domain (on a home network, or behind a proxy you already run),
+# use docker-compose.local.yml instead.
+services:
+  chirp:
+    build: .
+    image: chirp-journal-server:local
+    restart: unless-stopped
+    environment:
+      CHIRP_MODE: ${CHIRP_MODE:-single}
+      CHIRP_SIGNUP_CODE: ${CHIRP_SIGNUP_CODE:-}
+      CHIRP_MAX_MEDIA_MB: ${CHIRP_MAX_MEDIA_MB:-2048}
+      # * Only Caddy can reach this container, so its X-Forwarded-For is real.
+      CHIRP_TRUST_PROXY: "true"
+    volumes:
+      - chirp-data:/data
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - chirp
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CHIRP_DOMAIN: ${CHIRP_DOMAIN:?Set CHIRP_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  chirp-data:
+  caddy-data:
+  caddy-config:

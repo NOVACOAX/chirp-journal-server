@@ -1,0 +1,387 @@
+openapi: 3.1.0
+info:
+  title: Chirp Journal server
+  version: 0.1.0
+  license:
+    name: AGPL-3.0-or-later
+    identifier: AGPL-3.0-or-later
+  description: |
+    Sync API for Chirp Journal. Everything the app stores is end-to-end
+    encrypted: the server keeps opaque blobs and can't read entries, media,
+    or the journal key. See README.md, "How encryption works", for the key
+    scheme a client must follow.
+
+    Errors are JSON: `{"error": "<code>", "message": "<text>"}`.
+servers:
+  - url: https://journal.example.com
+security:
+  - session: []
+
+components:
+  securitySchemes:
+    session:
+      type: http
+      scheme: bearer
+      description: Token from register or login.
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string, examples: [bad_credentials] }
+        message: { type: string }
+    Base64:
+      type: string
+      contentEncoding: base64
+    Record:
+      type: object
+      required: [id, updatedAt, data]
+      properties:
+        id: { $ref: '#/components/schemas/RecordId' }
+        updatedAt:
+          type: integer
+          description: Milliseconds since the epoch, set by the app. A write
+            with a smaller value than the stored one is ignored.
+        data:
+          type: string
+          description: The encrypted entry (base64 of nonce, ciphertext and
+            AES-GCM tag). Opaque to the server.
+    RecordId:
+      type: string
+      pattern: '^[A-Za-z0-9._:-]{1,200}$'
+    MediaId:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+      description: HMAC-SHA256 of the file's content hash under a key only the
+        app knows.
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+paths:
+  /healthz:
+    get:
+      summary: Liveness check
+      security: []
+      responses:
+        '200': { description: ok }
+
+  /v1/info:
+    get:
+      summary: What this server is and whether it takes new accounts
+      security: []
+      responses:
+        '200':
+          description: Server info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { const: chirp-journal-server }
+                  version: { type: string }
+                  apiVersion: { const: 1 }
+                  mode: { enum: [single, multi] }
+                  signupOpen: { type: boolean }
+                  signupNeedsCode: { type: boolean }
+
+  /v1/auth/params:
+    get:
+      summary: Key-derivation settings for a username
+      description: Unknown usernames get stable made-up values, so the
+        answer doesn't show whether an account exists.
+      security: []
+      parameters:
+        - { name: username, in: query, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: PBKDF2-SHA256 salt and iteration count
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  salt: { $ref: '#/components/schemas/Base64' }
+                  iterations: { type: integer }
+
+  /v1/auth/register:
+    post:
+      summary: Create an account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, authKey, salt, iterations, wrappedKey]
+              properties:
+                username: { type: string, pattern: '^[A-Za-z0-9._@+-]{3,64}$' }
+                authKey:
+                  $ref: '#/components/schemas/Base64'
+                  description: 32 bytes, derived from the password. Never the
+                    password itself.
+                salt: { $ref: '#/components/schemas/Base64', description: 16 bytes }
+                iterations: { type: integer, minimum: 100000 }
+                wrappedKey:
+                  $ref: '#/components/schemas/Base64'
+                  description: The journal key, encrypted with the unlock key.
+                deviceName: { type: string, maxLength: 100 }
+                signupCode: { type: string }
+      responses:
+        '201':
+          description: Created and signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '403':
+          $ref: '#/components/responses/Error'
+          description: signup_closed or bad_signup_code
+        '409':
+          $ref: '#/components/responses/Error'
+          description: username_taken
+        '429': { $ref: '#/components/responses/Error' }
+
+  /v1/auth/login:
+    post:
+      summary: Sign in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, authKey]
+              properties:
+                username: { type: string }
+                authKey: { $ref: '#/components/schemas/Base64' }
+                deviceName: { type: string }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  username: { type: string }
+                  wrappedKey: { $ref: '#/components/schemas/Base64' }
+                  salt: { $ref: '#/components/schemas/Base64' }
+                  iterations: { type: integer }
+        '401':
+          $ref: '#/components/responses/Error'
+          description: bad_credentials
+        '429':
+          $ref: '#/components/responses/Error'
+          description: Ten failures in 15 minutes, per address and per username.
+
+  /v1/auth/logout:
+    post:
+      summary: End this session
+      responses:
+        '204': { description: Signed out }
+
+  /v1/auth/password:
+    put:
+      summary: Change the password
+      description: The app re-wraps the same journal key with the new unlock
+        key, so no data is re-encrypted. Other sessions are signed out.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentAuthKey, authKey, salt, iterations, wrappedKey]
+              properties:
+                currentAuthKey: { $ref: '#/components/schemas/Base64' }
+                authKey: { $ref: '#/components/schemas/Base64' }
+                salt: { $ref: '#/components/schemas/Base64' }
+                iterations: { type: integer, minimum: 100000 }
+                wrappedKey: { $ref: '#/components/schemas/Base64' }
+      responses:
+        '204': { description: Changed }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /v1/account/delete:
+    post:
+      summary: Delete the account and everything in it
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [authKey]
+              properties:
+                authKey: { $ref: '#/components/schemas/Base64' }
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /v1/records:
+    get:
+      summary: Records changed since a cursor
+      description: Without `since`, every record. Follow `cursor` while
+        `more` is true. Removed records are not reported (only expired
+        deletion markers are ever removed).
+      parameters:
+        - { name: since, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: One page of records, oldest change first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  records:
+                    type: array
+                    maxItems: 500
+                    items: { $ref: '#/components/schemas/Record' }
+                  cursor: { type: string }
+                  more: { type: boolean }
+        '410':
+          $ref: '#/components/responses/Error'
+          description: cursor_expired. The server was reset or restored;
+            list again without `since`.
+
+  /v1/records/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/RecordId' } }
+    put:
+      summary: Store a record unless a newer one is there
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [updatedAt, data]
+              properties:
+                updatedAt: { type: integer }
+                data: { type: string }
+      responses:
+        '200':
+          description: Whether it was stored
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stored: { type: boolean }
+    delete:
+      summary: Remove a record for good
+      responses:
+        '204': { description: Removed }
+
+  /v1/media:
+    get:
+      summary: Every media file
+      responses:
+        '200':
+          description: Media list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  media:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { $ref: '#/components/schemas/MediaId' }
+                        meta: { type: string, description: From X-Chirp-Meta }
+                        size: { type: integer }
+                        createdAt: { type: string, format: date-time }
+
+  /v1/media/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/MediaId' } }
+    head:
+      summary: Whether the file exists
+      responses:
+        '200': { description: Exists }
+        '404': { description: Missing }
+    put:
+      summary: Upload an encrypted file
+      description: Stored once; uploading an id that exists is a no-op.
+      parameters:
+        - name: X-Chirp-Meta
+          in: header
+          required: true
+          description: Opaque text kept with the file (the app stores its
+            encrypted content hash). At most 2048 characters.
+          schema: { type: string, maxLength: 2048 }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200': { description: Already stored }
+        '201': { description: Stored }
+        '413': { $ref: '#/components/responses/Error' }
+    get:
+      summary: Download an encrypted file
+      responses:
+        '200':
+          description: File
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/Error' }
+    delete:
+      summary: Delete a file
+      responses:
+        '204': { description: Deleted }
+
+  /v1/devices:
+    get:
+      summary: Devices syncing this account
+      responses:
+        '200':
+          description: Devices
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        lastSyncAt: { type: string, format: date-time }
+
+  /v1/devices/{id}:
+    put:
+      summary: Record that a device finished syncing
+      description: Deletion markers are only removed once every device seen
+        in the last 90 days has synced after the deletion.
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/RecordId' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, lastSyncAt]
+              properties:
+                name: { type: string }
+                lastSyncAt: { type: string, format: date-time }
+      responses:
+        '204': { description: Stored }

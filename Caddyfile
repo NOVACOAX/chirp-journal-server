@@ -1,0 +1,7 @@
+{$CHIRP_DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 2GB
+	}
+	reverse_proxy chirp:8080
+}

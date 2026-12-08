@@ -1,0 +1,7 @@
+.dart_tool/
+build/
+data/
+.env
+casaos/.env
+.DS_Store
+.serena/

@@ -1,0 +1,75 @@
+# CasaOS app: Chirp Journal server.
+#
+# In CasaOS: App Store → Custom Install → Import, paste this file, Install.
+# Or on the server: casaos-cli app-management install --file chirp-journal.yml
+#
+# The app reaches it at http://<server>:8795 only in debug builds; release
+# builds of the phone apps need HTTPS. See "CasaOS" in the README.
+name: chirp-journal
+services:
+  # * The server runs as uid 10001. CasaOS creates /DATA/AppData folders as
+  # * root, so this one-off step hands the data folder to that user first.
+  data-permissions:
+    image: busybox:1.37
+    container_name: chirp-journal-init
+    restart: "no"
+    command: ["sh", "-c", "chown 10001:10001 /data"]
+    volumes:
+      - /DATA/AppData/chirp-journal/data:/data
+
+  chirp:
+    image: ghcr.io/novacoax/chirp-journal-server:latest
+    container_name: chirp-journal
+    restart: unless-stopped
+    depends_on:
+      data-permissions:
+        condition: service_completed_successfully
+    environment:
+      # single: one account, sign-up closes after it. multi: several accounts.
+      CHIRP_MODE: single
+      # multi only: the code people need to sign up.
+      CHIRP_SIGNUP_CODE: ""
+      CHIRP_MAX_MEDIA_MB: "2048"
+      CHIRP_TRUST_PROXY: "false"
+    volumes:
+      - /DATA/AppData/chirp-journal/data:/data
+    ports:
+      - "8795:8080"
+    x-casaos:
+      envs:
+        - container: CHIRP_MODE
+          description:
+            en_us: "single: one account, sign-up closes after it. multi: several accounts."
+        - container: CHIRP_SIGNUP_CODE
+          description:
+            en_us: "multi mode only: the code people need to sign up."
+        - container: CHIRP_MAX_MEDIA_MB
+          description:
+            en_us: Largest photo, video or voice note, in megabytes.
+      ports:
+        - container: "8080"
+          description:
+            en_us: API (the app's server address)
+      volumes:
+        - container: /data
+          description:
+            en_us: The encrypted journal (chirp.db and media/). Back this folder up.
+
+x-casaos:
+  architectures:
+    # * CI publishes an amd64 image only.
+    - amd64
+  main: chirp
+  author: NOVACOAX
+  developer: NOVACOAX
+  category: Productivity
+  icon: https://raw.githubusercontent.com/NOVACOAX/chirp-journal/main/.assets/images/Icon-with-bg.png
+  title:
+    en_us: Chirp Journal
+  tagline:
+    en_us: End-to-end encrypted sync server for Chirp Journal
+  description:
+    en_us: Stores your Chirp Journal entries and media, encrypted on your phone before they leave it. There is no web page; add the address in the app under Settings → Sync → Your server.
+  port_map: "8795"
+  scheme: http
+  index: /v1/info

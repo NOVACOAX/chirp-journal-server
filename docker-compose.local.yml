@@ -1,0 +1,23 @@
+# Plain HTTP on port 8080, for a home network or behind your own HTTPS proxy.
+# The journal is end-to-end encrypted either way, but use HTTPS whenever the
+# server is reachable from the internet: sign-in tokens travel in the clear
+# over HTTP.
+#
+#   docker compose -f docker-compose.local.yml up -d
+services:
+  chirp:
+    build: .
+    image: chirp-journal-server:local
+    restart: unless-stopped
+    environment:
+      CHIRP_MODE: ${CHIRP_MODE:-single}
+      CHIRP_SIGNUP_CODE: ${CHIRP_SIGNUP_CODE:-}
+      CHIRP_MAX_MEDIA_MB: ${CHIRP_MAX_MEDIA_MB:-2048}
+      CHIRP_TRUST_PROXY: ${CHIRP_TRUST_PROXY:-false}
+    volumes:
+      - chirp-data:/data
+    ports:
+      - "8080:8080"
+
+volumes:
+  chirp-data:
