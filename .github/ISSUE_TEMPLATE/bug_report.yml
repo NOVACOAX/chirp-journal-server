@@ -1,0 +1,55 @@
+name: Bug report
+description: The server doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please remove usernames, addresses and tokens from logs before
+        pasting them. Security problems go to the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Server version
+      description: Shown at /v1/info and on the web page.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - docker compose (with Caddy)
+        - docker compose (local, no Caddy)
+        - CasaOS
+        - Built from source
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - single
+        - multi
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The container's output around the problem.
+      render: text

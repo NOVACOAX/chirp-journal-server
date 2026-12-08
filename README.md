@@ -181,6 +181,11 @@ CHIRP_DATA_DIR=./data dart run bin/server.dart
 dart build cli -t bin/server.dart -o build   # what the Docker image runs
 ```
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately
+([SECURITY.md](SECURITY.md)).
+
 ## License
 
 [AGPL-3.0-or-later](LICENSE). If you run a modified copy for other people, you

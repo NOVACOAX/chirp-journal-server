@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/NOVACOAX/chirp-journal-server/security/advisories/new
+    about: Privately, so it can be fixed before anyone else hears about it.
+  - name: Problem in the app
+    url: https://github.com/NOVACOAX/chirp-journal/issues
+    about: Anything on the phone that isn't about the server.
