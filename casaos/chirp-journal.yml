@@ -8,12 +8,22 @@
 name: chirp-journal
 services:
   # * The server runs as uid 10001. CasaOS creates /DATA/AppData folders as
-  # * root, so this one-off step hands the data folder to that user first.
+  # * root, so this step hands the data folder to that user first. It then
+  # * idles instead of exiting: saving the app's settings in CasaOS sets every
+  # * service to restart, which would loop a container that exits.
   data-permissions:
     image: busybox:1.37
     container_name: chirp-journal-init
-    restart: "no"
-    command: ["sh", "-c", "chown 10001:10001 /data"]
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - "chown 10001:10001 /data && trap 'exit 0' TERM && while :; do sleep 3600 & wait; done"
+    healthcheck:
+      test: ["CMD", "sh", "-c", "[ $$(stat -c %u /data) = 10001 ]"]
+      interval: 30s
+      start_period: 10s
+      start_interval: 1s
     volumes:
       - /DATA/AppData/chirp-journal/data:/data
 
@@ -23,7 +33,7 @@ services:
     restart: unless-stopped
     depends_on:
       data-permissions:
-        condition: service_completed_successfully
+        condition: service_healthy
     environment:
       # single: one account, sign-up closes after it. multi: several accounts.
       CHIRP_MODE: single

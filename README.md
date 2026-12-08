@@ -118,7 +118,8 @@ The app does all of this; the server only stores the results.
    uploads it wrapped (AES-256-GCM) with the unlock key. Changing the
    password re-wraps the same key; nothing is re-encrypted.
 3. **Entries** are AES-256-GCM, bound to their entry id so the server can't
-   swap them. Only the entry id and its last-changed time are visible.
+   swap them. Only the entry id, its last-changed time and whether the vault locks it
+   are visible.
 4. **Media** is AES-256-GCM in 1 MiB chunks, with chunk order and the end of
    the file authenticated. Files are named by an HMAC of their content hash,
    so the server can't tell whether you have a known file.
@@ -128,7 +129,8 @@ be decrypted, by you or anyone else. Your phone keeps working, and its copy
 can still sync to Google Drive or a new account.
 
 What the server does see: your username, how many entries and files you have
-and their sizes, when they change, and device names.
+and their sizes, when they change, which entries are locked, and device
+names.
 
 ### API keys
 
@@ -149,10 +151,17 @@ the journal; whoever holds the whole key can read what its scopes allow:
 | Scope | Allows |
 |---|---|
 | `records:read` | list and read entries |
+| `records:read-locked` | also see entries locked in the app's vault, and change or delete them (needs `records:read`) |
 | `records:write` | add, change and delete entries |
 | `media:read` | download photos, videos and voice notes |
 | `media:write` | upload and delete them |
 | `profile:read` | read the encrypted profile |
+
+Without `records:read-locked` a key never gets locked entries. To make that
+possible the app tells the server which entries are locked, so the server
+knows that much (how many, and when they change), though still not what they
+say. Photos and voice notes in locked entries are not hidden from
+`media:read`.
 
 Keys can't change the password, make other keys, or use admin pages.
 Deleting a key on the web page stops it at once.

@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 const C = ChirpCrypto;
 const SCOPE_LABELS = {
   'records:read': 'Read entries',
+  'records:read-locked': 'Read locked entries',
   'records:write': 'Add and change entries',
   'media:read': 'Read photos, videos and voice notes',
   'media:write': 'Add photos, videos and voice notes',
@@ -240,6 +241,10 @@ $('key-form').addEventListener('submit', async (e) => {
   const scopes = [...$('key-scopes').querySelectorAll('input:checked')].map((x) => x.value);
   if (!scopes.length) {
     msg.textContent = 'Pick at least one thing the key may do.';
+    return;
+  }
+  if (scopes.includes('records:read-locked') && !scopes.includes('records:read')) {
+    msg.textContent = 'Reading locked entries also needs "Read entries".';
     return;
   }
   busy(form, true);

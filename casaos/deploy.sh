@@ -14,6 +14,12 @@ if [ -z "${HOST:-}" ]; then
   echo 'Set HOST to the ssh name of the CasaOS server (or put HOST=... in casaos/.env)' >&2
   exit 1
 fi
+# * CHIRP_MODE and CHIRP_SIGNUP_CODE (in casaos/.env) override the app file's
+# * defaults; otherwise every deploy puts the app back to single mode.
+MODE=${CHIRP_MODE:-single}
+CODE=${CHIRP_SIGNUP_CODE:-}
+case "$MODE" in single | multi) ;; *) echo 'CHIRP_MODE must be single or multi' >&2; exit 1 ;; esac
+case "$CODE" in *[!A-Za-z0-9._-]*) echo 'CHIRP_SIGNUP_CODE may only use letters, digits, . _ -' >&2; exit 1 ;; esac
 SRC='~/chirp-journal-server-src'
 
 rsync -a --delete --exclude .git --exclude .dart_tool --exclude build \
@@ -27,6 +33,8 @@ ssh "$HOST" "set -e
   STAMPED=\$HOME/.cache/chirp-journal.yml
   mkdir -p \$HOME/.cache
   sed -e 's|image: ghcr.io/novacoax/chirp-journal-server:latest|image: chirp-journal-server:local\n    pull_policy: never|' \
+      -e 's|CHIRP_MODE: single|CHIRP_MODE: $MODE|' \
+      -e 's|CHIRP_SIGNUP_CODE: \"\"|CHIRP_SIGNUP_CODE: \"$CODE\"|' \
       -e \"s|CHIRP_TRUST_PROXY: \\\"false\\\"|CHIRP_TRUST_PROXY: \\\"false\\\"\n      BUILD_ID: \$IMG|\" \
       casaos/chirp-journal.yml > \$STAMPED
   if casaos-cli app-management list apps 2>/dev/null | grep -q '^chirp-journal '; then

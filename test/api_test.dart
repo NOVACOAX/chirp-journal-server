@@ -569,6 +569,112 @@ void main() {
       expect((await send('GET', '/v1/records', token: apiKey)).statusCode, 401);
     });
 
+    test('only keys that may read locked entries get them', () async {
+      Future<String> makeKey(String name, List<String> scopes) async {
+        final secret = base64Url
+            .encode(List.filled(32, name.length))
+            .replaceAll('=', '');
+        final created = await send(
+          'POST',
+          '/v1/keys',
+          token: admin,
+          json: {
+            'name': name,
+            'scopes': scopes,
+            'authSecret': secret,
+            'wrappedKey': base64.encode([1, 2]),
+          },
+        );
+        expect(created.statusCode, 201);
+        return 'cjk_${(await body(created))['id']}.$secret';
+      }
+
+      Future<Response> put(String id, Map<String, Object> json, String t) =>
+          send('PUT', '/v1/records/$id', token: t, json: json);
+      Future<Set<String>> ids(String t) async => {
+        for (final r
+            in (await body(
+                  await send('GET', '/v1/records', token: t),
+                ))['records']
+                as List)
+          r['id'] as String,
+      };
+
+      expect(
+        (await put('open', {'updatedAt': 1, 'data': 'a'}, admin)).statusCode,
+        200,
+      );
+      expect(
+        (await put('secret', {
+          'updatedAt': 1,
+          'data': 'b',
+          'locked': true,
+        }, admin)).statusCode,
+        200,
+      );
+      // * Leaving the flag out (older apps) keeps it.
+      expect(
+        (await put('secret', {'updatedAt': 2, 'data': 'c'}, admin)).statusCode,
+        200,
+      );
+
+      final plain = await makeKey('Plain', ['records:read', 'records:write']);
+      final full = await makeKey('Everything', [
+        'records:read',
+        'records:read-locked',
+        'records:write',
+      ]);
+
+      expect(await ids(plain), {'open'});
+      expect(await ids(full), {'open', 'secret'});
+      expect(await ids(admin), {'open', 'secret'});
+
+      // * A key that can't see it can't unlock it by writing over it.
+      final overwrite = await put('secret', {
+        'updatedAt': 3,
+        'data': 'd',
+        'locked': false,
+      }, plain);
+      expect(overwrite.statusCode, 403);
+      expect(
+        (await send('DELETE', '/v1/records/secret', token: plain)).statusCode,
+        403,
+      );
+      expect(await ids(plain), {'open'});
+
+      // * Locking needs nothing special; unlocking shows it again.
+      expect(
+        (await put('open', {
+          'updatedAt': 2,
+          'data': 'e',
+          'locked': true,
+        }, plain)).statusCode,
+        200,
+      );
+      expect(await ids(plain), isEmpty);
+      await put('open', {'updatedAt': 3, 'data': 'f', 'locked': false}, admin);
+      expect(await ids(plain), {'open'});
+
+      final alone = await send(
+        'POST',
+        '/v1/keys',
+        token: admin,
+        json: {
+          'name': 'Bad',
+          'scopes': ['records:read-locked'],
+          'authSecret': base64Url
+              .encode(List.filled(32, 7))
+              .replaceAll('=', ''),
+          'wrappedKey': base64.encode([1, 2]),
+        },
+      );
+      expect(alone.statusCode, 400);
+      expect(
+        (await body(await send('GET', '/v1/info')))['features'],
+        contains('locked-records'),
+      );
+    });
+
     test('sessions can be listed and signed out', () async {
       final login = await body(
         await send(

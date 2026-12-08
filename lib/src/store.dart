@@ -194,6 +194,14 @@ class Store {
         PRAGMA user_version = 2;
       ''');
     }
+    if (version < 3) {
+      // * Whether the app's vault locks the entry. Only this is in the clear;
+      // * API keys without records:read-locked never get locked records.
+      db.execute('''
+        ALTER TABLE records ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version = 3;
+      ''');
+    }
   }
 
   // ── Settings ─────────────────────────────────────────────────────────────
@@ -350,11 +358,18 @@ class Store {
     return seq;
   }
 
-  /// Records changed after [since], oldest change first.
-  List<StoredRecord> recordsSince(int userId, int since, int limit) => [
+  /// Records changed after [since], oldest change first. Without
+  /// [withLocked], records the app's vault locks are left out.
+  List<StoredRecord> recordsSince(
+    int userId,
+    int since,
+    int limit, {
+    bool withLocked = true,
+  }) => [
     for (final row in db.select(
       'SELECT id, updated_at, data, seq FROM records '
-      'WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?',
+      'WHERE user_id = ? AND seq > ? ${withLocked ? '' : 'AND locked = 0 '}'
+      'ORDER BY seq LIMIT ?',
       [userId, since, limit],
     ))
       StoredRecord(
@@ -366,18 +381,33 @@ class Store {
   ];
 
   /// Stores a record unless a newer one is already there. Returns whether
-  /// it was stored.
-  bool putRecord(int userId, String id, int updatedAt, String data) {
+  /// it was stored. A null [locked] keeps the record's flag (older apps
+  /// don't send it).
+  bool putRecord(
+    int userId,
+    String id,
+    int updatedAt,
+    String data, {
+    bool? locked,
+  }) {
+    final flag = locked == null ? null : (locked ? 1 : 0);
     db.execute(
-      'INSERT INTO records (user_id, id, updated_at, data, seq) '
-      'VALUES (?, ?, ?, ?, ?) '
+      'INSERT INTO records (user_id, id, updated_at, data, seq, locked) '
+      'VALUES (?, ?, ?, ?, ?, COALESCE(?, 0)) '
       'ON CONFLICT (user_id, id) DO UPDATE SET '
       'updated_at = excluded.updated_at, data = excluded.data, '
-      'seq = excluded.seq WHERE excluded.updated_at >= records.updated_at',
-      [userId, id, updatedAt, data, _nextSeq()],
+      'seq = excluded.seq, locked = COALESCE(?, records.locked) '
+      'WHERE excluded.updated_at >= records.updated_at',
+      [userId, id, updatedAt, data, _nextSeq(), flag, flag],
     );
     return db.updatedRows > 0;
   }
+
+  /// Whether record [id] is there and locked by the app's vault.
+  bool recordLocked(int userId, String id) => db.select(
+    'SELECT 1 FROM records WHERE user_id = ? AND id = ? AND locked = 1',
+    [userId, id],
+  ).isNotEmpty;
 
   void deleteRecord(int userId, String id) => db.execute(
     'DELETE FROM records WHERE user_id = ? AND id = ?',

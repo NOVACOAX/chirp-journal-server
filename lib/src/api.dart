@@ -22,6 +22,7 @@ final _usernamePattern = RegExp(r"^[A-Za-z0-9._@+'-]{3,254}$");
 /// What an API key can be allowed to do. Sessions can do everything.
 const apiScopes = {
   'records:read',
+  'records:read-locked',
   'records:write',
   'media:read',
   'media:write',
@@ -42,6 +43,10 @@ class Principal {
 
   bool get isSession => apiKey == null;
   bool allows(String scope) => scopes == null || scopes!.contains(scope);
+
+  /// Whether this caller may see and change entries locked in the app's
+  /// vault. Sessions can; API keys need `records:read-locked`.
+  bool get seesLocked => allows('records:read-locked');
 }
 
 final _idPattern = RegExp(r'^[A-Za-z0-9._:-]{1,200}$');
@@ -316,6 +321,9 @@ class Api {
     'name': 'chirp-journal-server',
     'version': serverVersion,
     'apiVersion': 1,
+    // * Records carry a "locked" flag, and API keys see locked ones only
+    // * with records:read-locked.
+    'features': ['locked-records'],
     'mode': config.mode.name,
     'signupOpen': _signupOpen,
     'signupNeedsCode': _signupPolicy == 'code',
@@ -545,6 +553,14 @@ class Api {
     if (scopes.isEmpty || !scopes.every((s) => apiScopes.contains(s))) {
       throw ApiError(400, 'bad_scopes', 'Scopes must be some of $apiScopes.');
     }
+    if (scopes.contains('records:read-locked') &&
+        !scopes.contains('records:read')) {
+      throw ApiError(
+        400,
+        'bad_scopes',
+        'records:read-locked needs records:read too.',
+      );
+    }
     final secret = _field<String>(body, 'authSecret');
     if (!RegExp(r'^[A-Za-z0-9_-]{43,}$').hasMatch(secret)) {
       throw ApiError(400, 'bad_request', '"authSecret" must be 32+ bytes.');
@@ -691,7 +707,12 @@ class Api {
       throw ApiError(410, 'cursor_expired', 'Start again without "since".');
     }
     final from = since ?? 0;
-    final records = store.recordsSince(userId, from, pageSize + 1);
+    final records = store.recordsSince(
+      userId,
+      from,
+      pageSize + 1,
+      withLocked: _principalOf(request).seesLocked,
+    );
     final more = records.length > pageSize;
     final page = more ? records.sublist(0, pageSize) : records;
     return _ok({
@@ -705,17 +726,37 @@ class Api {
   Future<Response> _putRecord(Request request, int userId) async {
     final id = _id(request);
     final body = await _body(request);
+    final locked = body['locked'];
+    if (locked != null && locked is! bool) {
+      throw ApiError(400, 'bad_request', '"locked" must be true or false.');
+    }
+    _guardLocked(request, userId, id);
     final stored = store.putRecord(
       userId,
       id,
       _field<int>(body, 'updatedAt'),
       _field<String>(body, 'data'),
+      locked: locked as bool?,
     );
     return _ok({'stored': stored});
   }
 
+  Principal _principalOf(Request request) =>
+      request.context['principal']! as Principal;
+
+  /// API keys that can't read locked entries can't change or delete them
+  /// either, or they could unlock one by writing over it.
+  void _guardLocked(Request request, int userId, String id) {
+    if (_principalOf(request).seesLocked) return;
+    if (store.recordLocked(userId, id)) {
+      throw ApiError(403, 'locked', 'This API key may not change that entry.');
+    }
+  }
+
   Response _deleteRecord(Request request, int userId) {
-    store.deleteRecord(userId, _id(request));
+    final id = _id(request);
+    _guardLocked(request, userId, id);
+    store.deleteRecord(userId, id);
     return Response(204);
   }
 

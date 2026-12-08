@@ -54,7 +54,9 @@ components:
       pattern: '^[A-Za-z0-9._:-]{1,200}$'
     Scope:
       type: string
-      enum: [records:read, records:write, media:read, media:write, profile:read]
+      enum: [records:read, records:read-locked, records:write, media:read, media:write, profile:read]
+      description: records:read-locked lets a key see entries the app's vault
+        locks, and change or delete them. It needs records:read too.
     ApiKey:
       type: object
       properties:
@@ -98,6 +100,12 @@ paths:
                   name: { const: chirp-journal-server }
                   version: { type: string }
                   apiVersion: { const: 1 }
+                  features:
+                    type: array
+                    items: { type: string }
+                    description: '`locked-records`: records carry a `locked`
+                      flag and API keys see locked ones only with
+                      records:read-locked.'
                   mode: { enum: [single, multi] }
                   signupOpen: { type: boolean }
                   signupNeedsCode: { type: boolean }
@@ -251,7 +259,8 @@ paths:
       summary: Records changed since a cursor
       description: Without `since`, every record. Follow `cursor` while
         `more` is true. Removed records are not reported (only expired
-        deletion markers are ever removed).
+        deletion markers are ever removed). API keys without
+        records:read-locked don't get locked records.
       parameters:
         - { name: since, in: query, schema: { type: string } }
       responses:
@@ -288,6 +297,12 @@ paths:
               properties:
                 updatedAt: { type: integer }
                 data: { type: string }
+                locked:
+                  type: boolean
+                  description: Whether the app's vault locks the entry. The
+                    only thing about an entry the server sees in the clear.
+                    Left out, the record keeps its flag (new ones are
+                    unlocked).
       responses:
         '200':
           description: Whether it was stored
@@ -297,8 +312,12 @@ paths:
                 type: object
                 properties:
                   stored: { type: boolean }
+      description: An API key without records:read-locked gets 403 `locked`
+        for a locked record.
     delete:
       summary: Remove a record for good
+      description: An API key without records:read-locked gets 403 `locked`
+        for a locked record.
       responses:
         '204': { description: Removed }
 
