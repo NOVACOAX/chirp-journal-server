@@ -15,6 +15,9 @@ class User {
     required this.iterations,
     required this.authHash,
     required this.wrappedKey,
+    this.isAdmin = false,
+    this.disabled = false,
+    this.profile,
   });
 
   final int id;
@@ -23,7 +26,46 @@ class User {
   final int iterations;
   final String authHash;
   final String wrappedKey;
+  final bool isAdmin;
+  final bool disabled;
+
+  /// The app's encrypted profile (name, photo). Opaque to the server.
+  final String? profile;
 }
+
+/// A key a user made so another app can reach their journal. The server
+/// keeps a hash of its auth part and the journal key wrapped by its other
+/// part, which never reaches the server.
+class ApiKey {
+  ApiKey({
+    required this.id,
+    required this.userId,
+    required this.name,
+    required this.scopes,
+    required this.wrappedKey,
+    required this.createdAt,
+    this.lastUsedAt,
+  });
+
+  final String id;
+  final int userId;
+  final String name;
+  final Set<String> scopes;
+  final String wrappedKey;
+  final int createdAt;
+  final int? lastUsedAt;
+
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'name': name,
+    'scopes': scopes.toList()..sort(),
+    'createdAt': _iso(createdAt),
+    'lastUsedAt': lastUsedAt == null ? null : _iso(lastUsedAt!),
+  };
+}
+
+String _iso(int ms) =>
+    DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).toIso8601String();
 
 class StoredRecord {
   StoredRecord(this.id, this.updatedAt, this.data, this.seq);
@@ -133,7 +175,43 @@ class Store {
         PRAGMA user_version = 1;
       ''');
     }
+    if (version < 2) {
+      db.execute('''
+        ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE users ADD COLUMN profile TEXT;
+        UPDATE users SET is_admin = 1 WHERE id = (SELECT MIN(id) FROM users);
+        CREATE TABLE api_keys (
+          id TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          scopes TEXT NOT NULL,
+          auth_hash TEXT NOT NULL,
+          wrapped_key TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          last_used_at INTEGER
+        ) STRICT;
+        PRAGMA user_version = 2;
+      ''');
+    }
   }
+
+  // ── Settings ─────────────────────────────────────────────────────────────
+
+  String? setting(String key) {
+    final rows = db.select('SELECT value FROM meta WHERE key = ?', [
+      'setting:$key',
+    ]);
+    return rows.isEmpty ? null : rows.first['value'] as String;
+  }
+
+  void setSetting(String key, String? value) => value == null
+      ? db.execute('DELETE FROM meta WHERE key = ?', ['setting:$key'])
+      : db.execute(
+          'INSERT INTO meta (key, value) VALUES (?, ?) '
+          'ON CONFLICT (key) DO UPDATE SET value = excluded.value',
+          ['setting:$key', value],
+        );
 
   /// A random secret made on first start, for answers about accounts that
   /// don't exist (so they look like ones that do).
@@ -169,6 +247,9 @@ class Store {
     iterations: row['iterations'] as int,
     authHash: row['auth_hash'] as String,
     wrappedKey: row['wrapped_key'] as String,
+    isAdmin: row['is_admin'] == 1,
+    disabled: row['disabled'] == 1,
+    profile: row['profile'] as String?,
   );
 
   /// Creates a user, or returns null when the name is taken.
@@ -180,9 +261,11 @@ class Store {
     required String wrappedKey,
   }) {
     try {
+      // * The first account runs the server.
       db.execute(
         'INSERT INTO users (username, salt, iterations, auth_hash, '
-        'wrapped_key, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'wrapped_key, created_at, is_admin) VALUES (?, ?, ?, ?, ?, ?, '
+        '(SELECT COUNT(*) = 0 FROM users))',
         [username, salt, iterations, authHash, wrappedKey, _now],
       );
       return db.lastInsertRowId;
@@ -220,11 +303,13 @@ class Store {
     return token;
   }
 
-  /// The user [token] belongs to, or null.
+  /// The user [token] belongs to, or null. Disabled accounts have none.
   int? sessionUser(String token) {
     final hash = sha256Hex(utf8.encode(token));
     final rows = db.select(
-      'SELECT user_id, last_used_at FROM sessions WHERE token_hash = ?',
+      'SELECT s.user_id, s.last_used_at FROM sessions s '
+      'JOIN users u ON u.id = s.user_id '
+      'WHERE s.token_hash = ? AND u.disabled = 0',
       [hash],
     );
     if (rows.isEmpty) return null;
@@ -360,5 +445,182 @@ class Store {
       },
   ];
 
+  // ── Sessions, profile, admin ─────────────────────────────────────────────
+
+  /// A session's public id: the start of its token hash.
+  static String sessionId(String token) =>
+      sha256Hex(utf8.encode(token)).substring(0, 16);
+
+  List<Map<String, Object>> sessions(int userId) => [
+    for (final row in db.select(
+      'SELECT token_hash, device_name, created_at, last_used_at FROM sessions '
+      'WHERE user_id = ? ORDER BY last_used_at DESC',
+      [userId],
+    ))
+      {
+        'id': (row['token_hash'] as String).substring(0, 16),
+        'deviceName': row['device_name'] as String,
+        'createdAt': _iso(row['created_at'] as int),
+        'lastUsedAt': _iso(row['last_used_at'] as int),
+      },
+  ];
+
+  /// Ends the session whose public id is [id]. Returns whether one ended.
+  bool deleteSessionById(int userId, String id) {
+    if (!RegExp(r'^[0-9a-f]{16}$').hasMatch(id)) return false;
+    db.execute('DELETE FROM sessions WHERE user_id = ? AND token_hash LIKE ?', [
+      userId,
+      '$id%',
+    ]);
+    return db.updatedRows > 0;
+  }
+
+  void deleteAllSessions(int userId) =>
+      db.execute('DELETE FROM sessions WHERE user_id = ?', [userId]);
+
+  void setProfile(int userId, String? profile) => db.execute(
+    'UPDATE users SET profile = ? WHERE id = ?',
+    [profile, userId],
+  );
+
+  void setAdmin(int userId, bool admin) => db.execute(
+    'UPDATE users SET is_admin = ? WHERE id = ?',
+    [admin ? 1 : 0, userId],
+  );
+
+  void setDisabled(int userId, bool disabled) {
+    db.execute('UPDATE users SET disabled = ? WHERE id = ?', [
+      disabled ? 1 : 0,
+      userId,
+    ]);
+    if (disabled) deleteAllSessions(userId);
+  }
+
+  int get adminCount =>
+      db
+              .select(
+                'SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 '
+                'AND disabled = 0',
+              )
+              .first['n']
+          as int;
+
+  /// Every account with what it stores, for the admin page.
+  List<Map<String, Object?>> userSummaries() => [
+    for (final row in db.select('''
+      SELECT u.id, u.username, u.is_admin, u.disabled, u.created_at,
+        (SELECT COUNT(*) FROM records r WHERE r.user_id = u.id) AS records,
+        (SELECT COUNT(*) FROM media m WHERE m.user_id = u.id) AS media,
+        (SELECT COALESCE(SUM(size), 0) FROM media m WHERE m.user_id = u.id)
+          AS media_bytes,
+        (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS devices,
+        (SELECT COUNT(*) FROM api_keys k WHERE k.user_id = u.id) AS api_keys,
+        (SELECT MAX(last_used_at) FROM sessions s WHERE s.user_id = u.id)
+          AS last_active
+      FROM users u ORDER BY u.id
+    '''))
+      {
+        'id': row['id'],
+        'username': row['username'],
+        'isAdmin': row['is_admin'] == 1,
+        'disabled': row['disabled'] == 1,
+        'createdAt': _iso(row['created_at'] as int),
+        'records': row['records'],
+        'media': row['media'],
+        'mediaBytes': row['media_bytes'],
+        'devices': row['devices'],
+        'apiKeys': row['api_keys'],
+        'lastActiveAt': row['last_active'] == null
+            ? null
+            : _iso(row['last_active'] as int),
+      },
+  ];
+
+  // ── API keys ─────────────────────────────────────────────────────────────
+
+  void createApiKey({
+    required String id,
+    required int userId,
+    required String name,
+    required Set<String> scopes,
+    required String authHash,
+    required String wrappedKey,
+  }) => db.execute(
+    'INSERT INTO api_keys (id, user_id, name, scopes, auth_hash, wrapped_key, '
+    'created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [
+      id,
+      userId,
+      name,
+      (scopes.toList()..sort()).join(' '),
+      authHash,
+      wrappedKey,
+      _now,
+    ],
+  );
+
+  ApiKey _apiKey(Row row) => ApiKey(
+    id: row['id'] as String,
+    userId: row['user_id'] as int,
+    name: row['name'] as String,
+    scopes: (row['scopes'] as String).split(' ').toSet(),
+    wrappedKey: row['wrapped_key'] as String,
+    createdAt: row['created_at'] as int,
+    lastUsedAt: row['last_used_at'] as int?,
+  );
+
+  List<ApiKey> apiKeys(int userId) => [
+    for (final row in db.select(
+      'SELECT * FROM api_keys WHERE user_id = ? ORDER BY created_at',
+      [userId],
+    ))
+      _apiKey(row),
+  ];
+
+  /// The key with [id] whose auth part hashes to [authHash], for an
+  /// enabled account.
+  ApiKey? verifyApiKey(String id, String authHash) {
+    final rows = db.select(
+      'SELECT k.* FROM api_keys k JOIN users u ON u.id = k.user_id '
+      'WHERE k.id = ? AND u.disabled = 0',
+      [id],
+    );
+    if (rows.isEmpty) return null;
+    final stored = rows.first['auth_hash'] as String;
+    if (!constantTimeEquals(stored, authHash)) return null;
+    final key = _apiKey(rows.first);
+    if (_now - (key.lastUsedAt ?? 0) > 3600 * 1000) {
+      db.execute('UPDATE api_keys SET last_used_at = ? WHERE id = ?', [
+        _now,
+        id,
+      ]);
+    }
+    return key;
+  }
+
+  bool deleteApiKey(int userId, String id) {
+    db.execute('DELETE FROM api_keys WHERE user_id = ? AND id = ?', [
+      userId,
+      id,
+    ]);
+    return db.updatedRows > 0;
+  }
+
+  /// Bytes the database and media take on disk, for the admin page.
+  int get databaseBytes {
+    final page = db.select('PRAGMA page_size').first.values.first as int;
+    final count = db.select('PRAGMA page_count').first.values.first as int;
+    return page * count;
+  }
+
   void close() => db.close();
+}
+
+bool constantTimeEquals(String a, String b) {
+  if (a.length != b.length) return false;
+  var diff = 0;
+  for (var i = 0; i < a.length; i++) {
+    diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+  }
+  return diff == 0;
 }

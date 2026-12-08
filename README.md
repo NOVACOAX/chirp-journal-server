@@ -8,6 +8,7 @@ read it, and neither can anyone who gets hold of the server or its disk.
 - No Google or Firebase services
 - One small Docker image: the server plus SQLite, no other runtime
 - Works alongside Google Drive sync, or instead of it
+- A web page to manage your account, API keys and (for admins) users
 
 ## Run it
 
@@ -63,11 +64,33 @@ HOST=<ssh name of the server> ./casaos/deploy.sh
 | Variable | Default | |
 |---|---|---|
 | `CHIRP_MODE` | `single` | `single`: one account, sign-up closes after it. `multi`: many accounts. |
-| `CHIRP_SIGNUP_CODE` | none | `multi` only: the code people need to sign up. Without it, anyone who can reach the server can sign up. |
+| `CHIRP_SIGNUP_CODE` | none | `multi` only: the code people need to sign up. Without it, anyone who can reach the server can sign up. Once an admin saves a sign-up setting on the web page, that wins. |
 | `CHIRP_MAX_MEDIA_MB` | `2048` | Largest photo, video or voice note. |
 | `CHIRP_TRUST_PROXY` | `false` | Read the client address from `X-Forwarded-For` (for rate limits). Only turn on behind a proxy. |
 | `CHIRP_PORT` | `8080` | |
 | `CHIRP_DATA_DIR` | `/data` | |
+| `CHIRP_WEB_DIR` | `web` next to the server | Where the web page's files are. |
+
+### The web page
+
+Open the server's address in a browser (`https://<your server>/`) and sign
+in with the same email and password as the app. Your password stays in the
+browser: the page derives the same keys the app does.
+
+- **Account**: signed-in phones and browsers (sign any of them out), phones
+  that sync, change password, delete your account from the server.
+- **API keys**: create and delete keys for other apps and scripts (below).
+- **Users** (admins): every account with its entry, file and phone counts;
+  make admins, turn accounts off, sign them out everywhere, delete them.
+  Admins can't read anyone's journal.
+- **Server** (admins): version, storage used, and who can sign up (anyone,
+  people with a code, or nobody) in `multi` mode.
+
+The first account on a server is its admin.
+
+Browsers only allow the encryption that API keys and password changes need
+on HTTPS pages (or `localhost`), so do those over HTTPS. Everything else
+works over plain HTTP on a home network.
 
 ### Back it up
 
@@ -107,8 +130,32 @@ can still sync to Google Drive or a new account.
 What the server does see: your username, how many entries and files you have
 and their sizes, when they change, and device names.
 
-Not built yet: API keys that let other apps read chosen parts of your journal
-(they will get their own wrapped copy of the key).
+### API keys
+
+An API key lets a script or another app use your journal without your
+password. It looks like this:
+
+```
+cjk_<id>.<auth secret>.<unlock secret>
+```
+
+Send only `cjk_<id>.<auth secret>` as the bearer token. The third part
+unlocks the key's own copy of the journal key, which the server stores
+wrapped: `GET /v1/keys/self` returns it, and the client opens it with
+AES-256-GCM under HKDF-SHA256(unlock secret, info `chirp-journal/api-key`),
+AAD `api-key`. The server never sees the unlock part, so it still can't read
+the journal; whoever holds the whole key can read what its scopes allow:
+
+| Scope | Allows |
+|---|---|
+| `records:read` | list and read entries |
+| `records:write` | add, change and delete entries |
+| `media:read` | download photos, videos and voice notes |
+| `media:write` | upload and delete them |
+| `profile:read` | read the encrypted profile |
+
+Keys can't change the password, make other keys, or use admin pages.
+Deleting a key on the web page stops it at once.
 
 ## API
 

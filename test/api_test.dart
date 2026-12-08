@@ -434,4 +434,193 @@ void main() {
       'lastSyncAt': '2026-06-01T10:00:00.000Z',
     });
   });
+
+  group('admin, keys and profile', () {
+    late String admin;
+    setUp(() async {
+      handler = makeApi(
+        ServerConfig(dataDir: dataDir.path, mode: ServerMode.multi),
+      ).handler;
+      admin = await register('owner@example.com');
+    });
+
+    test('the first account is the admin; later ones are not', () async {
+      final bob = await register('bob@example.com');
+      final a = await body(await send('GET', '/v1/account', token: admin));
+      final b = await body(await send('GET', '/v1/account', token: bob));
+
+      expect(a['isAdmin'], isTrue);
+      expect(b['isAdmin'], isFalse);
+      expect(
+        (await send('GET', '/v1/admin/users', token: bob)).statusCode,
+        403,
+      );
+    });
+
+    test('admins list, disable and delete users', () async {
+      final bob = await register('bob@example.com');
+      final users = await body(
+        await send('GET', '/v1/admin/users', token: admin),
+      );
+      final bobId = (users['users'] as List).firstWhere(
+        (u) => u['username'] == 'bob@example.com',
+      )['id'];
+
+      await send(
+        'PATCH',
+        '/v1/admin/users/$bobId',
+        token: admin,
+        json: {'disabled': true},
+      );
+      expect((await send('GET', '/v1/records', token: bob)).statusCode, 401);
+      final login = await send(
+        'POST',
+        '/v1/auth/login',
+        json: {'username': 'bob@example.com', 'authKey': key(2)},
+      );
+      expect(login.statusCode, 403);
+
+      final del = await send('DELETE', '/v1/admin/users/$bobId', token: admin);
+      expect(del.statusCode, 204);
+      expect(store.userCount, 1);
+    });
+
+    test('the last admin cannot be removed', () async {
+      final users = await body(
+        await send('GET', '/v1/admin/users', token: admin),
+      );
+      final id = (users['users'] as List).single['id'];
+      final r = await send(
+        'PATCH',
+        '/v1/admin/users/$id',
+        token: admin,
+        json: {'isAdmin': false},
+      );
+      expect(r.statusCode, 409);
+    });
+
+    test('admins set who may sign up', () async {
+      await send(
+        'PUT',
+        '/v1/admin/settings',
+        token: admin,
+        json: {'signup': 'code', 'signupCode': 'letmein'},
+      );
+      final info = await body(await send('GET', '/v1/info'));
+      expect(info['signupNeedsCode'], isTrue);
+      final without = await send(
+        'POST',
+        '/v1/auth/register',
+        json: signup('carol@example.com'),
+      );
+      final withCode = await send(
+        'POST',
+        '/v1/auth/register',
+        json: {...signup('carol@example.com'), 'signupCode': 'letmein'},
+      );
+      expect(without.statusCode, 403);
+      expect(withCode.statusCode, 201);
+
+      await send(
+        'PUT',
+        '/v1/admin/settings',
+        token: admin,
+        json: {'signup': 'closed'},
+      );
+      expect((await body(await send('GET', '/v1/info')))['signupOpen'], false);
+    });
+
+    test('API keys are limited to their scopes', () async {
+      final secret = base64Url.encode(List.filled(32, 4)).replaceAll('=', '');
+      final created = await send(
+        'POST',
+        '/v1/keys',
+        token: admin,
+        json: {
+          'name': 'Reader',
+          'scopes': ['records:read'],
+          'authSecret': secret,
+          'wrappedKey': base64.encode([1, 2]),
+        },
+      );
+      expect(created.statusCode, 201);
+      final id = (await body(created))['id'];
+      final apiKey = 'cjk_$id.$secret';
+
+      expect((await send('GET', '/v1/records', token: apiKey)).statusCode, 200);
+      final write = await send(
+        'PUT',
+        '/v1/records/e1',
+        token: apiKey,
+        json: {'updatedAt': 1, 'data': 'x'},
+      );
+      expect(write.statusCode, 403);
+      expect((await send('GET', '/v1/keys', token: apiKey)).statusCode, 403);
+      final self = await body(
+        await send('GET', '/v1/keys/self', token: apiKey),
+      );
+      expect(self['wrappedKey'], base64.encode([1, 2]));
+      expect(
+        (await send('GET', '/v1/records', token: 'cjk_$id.wrong')).statusCode,
+        401,
+      );
+
+      await send('DELETE', '/v1/keys/$id', token: admin);
+      expect((await send('GET', '/v1/records', token: apiKey)).statusCode, 401);
+    });
+
+    test('sessions can be listed and signed out', () async {
+      final login = await body(
+        await send(
+          'POST',
+          '/v1/auth/login',
+          json: {
+            'username': 'owner@example.com',
+            'authKey': key(2),
+            'deviceName': 'Laptop',
+          },
+        ),
+      );
+      final list = await body(await send('GET', '/v1/sessions', token: admin));
+      final laptop = (list['sessions'] as List).firstWhere(
+        (s) => s['deviceName'] == 'Laptop',
+      );
+
+      await send('DELETE', '/v1/sessions/${laptop['id']}', token: admin);
+
+      expect(
+        (await send('GET', '/v1/records', token: login['token'])).statusCode,
+        401,
+      );
+      expect((await send('GET', '/v1/records', token: admin)).statusCode, 200);
+    });
+
+    test('the profile is stored as given', () async {
+      expect(
+        (await body(await send('GET', '/v1/profile', token: admin)))['data'],
+        isNull,
+      );
+      await send('PUT', '/v1/profile', token: admin, json: {'data': 'sealed'});
+      expect(
+        (await body(await send('GET', '/v1/profile', token: admin)))['data'],
+        'sealed',
+      );
+    });
+  });
+
+  test('the web page is served with a strict content policy', () async {
+    final web = Directory('${dataDir.path}/web')..createSync();
+    File('${web.path}/index.html').writeAsStringSync('<h1>hi</h1>');
+    handler = makeApi(
+      ServerConfig(dataDir: dataDir.path, webDir: web.path),
+    ).handler;
+
+    final page = await send('GET', '/');
+    final other = await send('GET', '/secret.txt');
+
+    expect(page.statusCode, 200);
+    expect(await page.readAsString(), '<h1>hi</h1>');
+    expect(page.headers['content-security-policy'], contains("'self'"));
+    expect(other.statusCode, 404);
+  });
 }

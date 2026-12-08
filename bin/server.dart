@@ -7,7 +7,13 @@ import 'package:shelf/shelf_io.dart' as shelf_io;
 /// `server` runs the API. `server healthcheck` checks a running one (used by
 /// the Docker health check, so the image needs no curl).
 Future<void> main(List<String> args) async {
-  final config = ServerConfig.fromEnvironment(Platform.environment);
+  final env = {...Platform.environment};
+  // * In the Docker image the page sits next to the binary's folder.
+  final bundled = '${File(Platform.resolvedExecutable).parent.parent.path}/web';
+  if (!env.containsKey('CHIRP_WEB_DIR') && Directory(bundled).existsSync()) {
+    env['CHIRP_WEB_DIR'] = bundled;
+  }
+  final config = ServerConfig.fromEnvironment(env);
 
   if (args.firstOrNull == 'healthcheck') {
     exit(await _healthcheck(config.port) ? 0 : 1);

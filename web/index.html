@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Chirp Journal server</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="logo" aria-hidden="true">●</span>
+      <span>Chirp Journal server</span>
+      <span id="version" class="muted"></span>
+    </div>
+    <div id="who" hidden>
+      <span id="who-name"></span>
+      <span id="who-admin" class="badge" hidden>admin</span>
+      <button id="sign-out" class="link">Sign out</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="signin" class="card narrow" hidden>
+      <h1>Sign in</h1>
+      <p class="muted">Use the email and password you use in the Chirp Journal app.
+        Your password never leaves this page: it unlocks keys here, like the app does.</p>
+      <form id="signin-form">
+        <label>Email or username<input id="signin-user" autocomplete="username" required></label>
+        <label>Password<input id="signin-pass" type="password" autocomplete="current-password" required></label>
+        <button type="submit" class="primary">Sign in</button>
+        <p id="signin-error" class="error" role="alert"></p>
+      </form>
+      <p id="no-account" class="muted"></p>
+    </section>
+
+    <div id="app" hidden>
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="account" class="active">Account</button>
+        <button role="tab" data-tab="keys">API keys</button>
+        <button role="tab" data-tab="users" class="admin-only">Users</button>
+        <button role="tab" data-tab="server" class="admin-only">Server</button>
+      </nav>
+
+      <section data-panel="account">
+        <div class="card">
+          <h2>Signed-in devices</h2>
+          <p class="muted">Each phone or browser signed in to your account. Signing one out stops it syncing until it signs in again.</p>
+          <table><thead><tr><th>Device</th><th>Last used</th><th>Signed in</th><th></th></tr></thead>
+            <tbody id="sessions"></tbody></table>
+        </div>
+        <div class="card">
+          <h2>Phones that sync</h2>
+          <table><thead><tr><th>Name</th><th>Last synced</th></tr></thead><tbody id="devices"></tbody></table>
+        </div>
+        <div class="card">
+          <h2>Change password</h2>
+          <p class="muted">If your account came from the app's Chirp (Firebase) account, change the password in the app instead: the app keeps both in step.</p>
+          <form id="password-form" class="needs-seal">
+            <label>Current password<input id="pw-current" type="password" autocomplete="current-password" required></label>
+            <label>New password<input id="pw-new" type="password" autocomplete="new-password" minlength="10" required></label>
+            <label>New password again<input id="pw-again" type="password" autocomplete="new-password" required></label>
+            <button type="submit" class="primary">Change password</button>
+            <p id="password-msg" role="status"></p>
+          </form>
+        </div>
+        <div class="card danger">
+          <h2>Delete account</h2>
+          <p>Deletes your journal, media and API keys from this server. Your phones keep their copy.</p>
+          <form id="delete-form">
+            <label>Password<input id="delete-pass" type="password" autocomplete="current-password" required></label>
+            <button type="submit" class="danger">Delete my account from this server</button>
+            <p id="delete-msg" class="error" role="alert"></p>
+          </form>
+        </div>
+      </section>
+
+      <section data-panel="keys" hidden>
+        <div class="card">
+          <h2>API keys</h2>
+          <p class="muted">An API key lets another app or script read (or write) your journal. It carries its own copy of the key that decrypts your journal, so whoever holds it can read what its scopes allow. The server can't.</p>
+          <table><thead><tr><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+            <tbody id="keys"></tbody></table>
+        </div>
+        <div class="card">
+          <h2>New API key</h2>
+          <form id="key-form" class="needs-seal">
+            <label>Name<input id="key-name" maxlength="100" placeholder="Home Assistant" required></label>
+            <fieldset><legend>Allowed to</legend><div id="key-scopes"></div></fieldset>
+            <label>Your password (to copy the decryption key into the API key)
+              <input id="key-pass" type="password" autocomplete="current-password" required></label>
+            <button type="submit" class="primary">Create key</button>
+            <p id="key-msg" role="status"></p>
+          </form>
+          <div id="key-created" class="created" hidden>
+            <p><strong>Copy this key now.</strong> It won't be shown again.</p>
+            <code id="key-value"></code>
+            <button id="key-copy">Copy</button>
+          </div>
+        </div>
+      </section>
+
+      <section data-panel="users" hidden>
+        <div class="card">
+          <h2>Users</h2>
+          <p class="muted">Admins manage accounts but can't read anyone's journal.</p>
+          <div class="scroll">
+            <table><thead><tr><th>User</th><th>Entries</th><th>Media</th><th>Phones</th><th>Last active</th><th>Status</th><th></th></tr></thead>
+              <tbody id="users"></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <section data-panel="server" hidden>
+        <div class="card">
+          <h2>Server</h2>
+          <dl id="server-info" class="facts"></dl>
+        </div>
+        <div class="card">
+          <h2>Who can sign up</h2>
+          <form id="signup-form">
+            <label><input type="radio" name="signup" value="open"> Anyone who can reach this server</label>
+            <label><input type="radio" name="signup" value="code"> People with a sign-up code</label>
+            <label class="indent">Sign-up code<input id="signup-code" minlength="6" autocomplete="off"></label>
+            <label><input type="radio" name="signup" value="closed"> Nobody</label>
+            <button type="submit" class="primary">Save</button>
+            <p id="signup-msg" role="status"></p>
+          </form>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <p id="insecure" class="banner" hidden>This page isn't on HTTPS, so your browser hides the encryption it needs to create API keys and change passwords. Everything else works. Use the server's HTTPS address for those.</p>
+
+  <script src="crypto.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -22,7 +22,10 @@ components:
     session:
       type: http
       scheme: bearer
-      description: Token from register or login.
+      description: |
+        A session token from register or login, or an API key's
+        `cjk_<id>.<authSecret>` part (never its third, unlock part). An API
+        key reaches only the endpoints its scopes allow.
   schemas:
     Error:
       type: object
@@ -49,6 +52,17 @@ components:
     RecordId:
       type: string
       pattern: '^[A-Za-z0-9._:-]{1,200}$'
+    Scope:
+      type: string
+      enum: [records:read, records:write, media:read, media:write, profile:read]
+    ApiKey:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        scopes: { type: array, items: { $ref: '#/components/schemas/Scope' } }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: [string, 'null'], format: date-time }
     MediaId:
       type: string
       pattern: '^[0-9a-f]{64}$'
@@ -174,12 +188,16 @@ paths:
                 properties:
                   token: { type: string }
                   username: { type: string }
+                  isAdmin: { type: boolean }
                   wrappedKey: { $ref: '#/components/schemas/Base64' }
                   salt: { $ref: '#/components/schemas/Base64' }
                   iterations: { type: integer }
         '401':
           $ref: '#/components/responses/Error'
           description: bad_credentials
+        '403':
+          $ref: '#/components/responses/Error'
+          description: account_disabled (an admin turned the account off)
         '429':
           $ref: '#/components/responses/Error'
           description: Ten failures in 15 minutes, per address and per username.
@@ -385,3 +403,257 @@ paths:
                 lastSyncAt: { type: string, format: date-time }
       responses:
         '204': { description: Stored }
+
+  /v1/account:
+    get:
+      summary: Who this session belongs to
+      responses:
+        '200':
+          description: Account
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  username: { type: string }
+                  isAdmin: { type: boolean }
+                  session:
+                    type: [string, 'null']
+                    description: This session's id, as listed by /v1/sessions.
+
+  /v1/profile:
+    get:
+      summary: The app's encrypted profile
+      description: Name, photo and settings the app keeps on the server when
+        it is used without a Chirp (Firebase) account. Sealed with the
+        journal key like a record; null until the app stores one.
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: [string, 'null'] }
+    put:
+      summary: Replace the encrypted profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data: { type: [string, 'null'], maxLength: 1048576 }
+      responses:
+        '204': { description: Stored }
+
+  /v1/sessions:
+    get:
+      summary: Signed-in phones and browsers
+      responses:
+        '200':
+          description: Sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        deviceName: { type: string }
+                        createdAt: { type: string, format: date-time }
+                        lastUsedAt: { type: string, format: date-time }
+
+  /v1/sessions/{id}:
+    delete:
+      summary: Sign a session out
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Signed out }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /v1/keys:
+    get:
+      summary: This account's API keys
+      responses:
+        '200':
+          description: Keys, and the scopes a key can have
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  keys: { type: array, items: { $ref: '#/components/schemas/ApiKey' } }
+                  scopes: { type: array, items: { $ref: '#/components/schemas/Scope' } }
+    post:
+      summary: Create an API key
+      description: |
+        The client makes two random 32-byte secrets. It sends `authSecret`
+        (base64url, no padding) and the journal key sealed under
+        HKDF-SHA256(unlockSecret, info "chirp-journal/api-key") with AES-GCM,
+        AAD "api-key". The full key is
+        `cjk_<id>.<authSecret>.<unlockSecret>`; the server never sees the
+        unlock part. Session tokens only: an API key can't make keys.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes, authSecret, wrappedKey]
+              properties:
+                name: { type: string, maxLength: 100 }
+                scopes: { type: array, minItems: 1, items: { $ref: '#/components/schemas/Scope' } }
+                authSecret: { type: string, pattern: '^[A-Za-z0-9_-]{43,}$' }
+                wrappedKey: { $ref: '#/components/schemas/Base64' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+        '400': { $ref: '#/components/responses/Error' }
+        '409':
+          $ref: '#/components/responses/Error'
+          description: too_many_keys (50 per account)
+
+  /v1/keys/self:
+    get:
+      summary: The calling API key's scopes and wrapped journal key
+      description: Open `wrappedKey` with the key's unlock part (see POST
+        /v1/keys) to get the journal key.
+      responses:
+        '200':
+          description: Key
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiKey'
+                  - type: object
+                    properties:
+                      wrappedKey: { $ref: '#/components/schemas/Base64' }
+        '401': { $ref: '#/components/responses/Error' }
+
+  /v1/keys/{id}:
+    delete:
+      summary: Delete an API key
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Deleted }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /v1/admin/users:
+    get:
+      summary: Every account (admins only)
+      description: Counts and dates only. Admins can't read anyone's journal.
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        username: { type: string }
+                        isAdmin: { type: boolean }
+                        disabled: { type: boolean }
+                        createdAt: { type: string, format: date-time }
+                        records: { type: integer }
+                        media: { type: integer }
+                        mediaBytes: { type: integer }
+                        devices: { type: integer }
+                        apiKeys: { type: integer }
+                        lastActiveAt: { type: [string, 'null'], format: date-time }
+        '403': { $ref: '#/components/responses/Error' }
+
+  /v1/admin/users/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    patch:
+      summary: Make or remove an admin, or turn an account on or off
+      description: Turning an account off signs it out everywhere.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                isAdmin: { type: boolean }
+                disabled: { type: boolean }
+      responses:
+        '204': { description: Changed }
+        '409':
+          $ref: '#/components/responses/Error'
+          description: last_admin (the server must keep one admin)
+    delete:
+      summary: Delete an account and everything it stores
+      responses:
+        '204': { description: Deleted }
+        '409':
+          $ref: '#/components/responses/Error'
+          description: delete_self or last_admin
+
+  /v1/admin/users/{id}/signout:
+    post:
+      summary: Sign an account out everywhere
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '204': { description: Signed out }
+
+  /v1/admin/settings:
+    get:
+      summary: Server facts and the sign-up policy
+      responses:
+        '200':
+          description: Settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string }
+                  mode: { type: string, enum: [single, multi] }
+                  signup: { type: string, enum: [open, code, closed] }
+                  signupCode: { type: [string, 'null'] }
+                  users: { type: integer }
+                  databaseBytes: { type: integer }
+                  mediaBytes: { type: integer }
+                  maxMediaMb: { type: integer }
+    put:
+      summary: Change who can sign up (several-account mode only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [signup]
+              properties:
+                signup: { type: string, enum: [open, code, closed] }
+                signupCode: { type: string, minLength: 6 }
+      responses:
+        '204': { description: Saved }
+        '409':
+          $ref: '#/components/responses/Error'
+          description: single_mode

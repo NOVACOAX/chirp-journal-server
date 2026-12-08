@@ -18,6 +18,7 @@ RUN dart pub get --offline \
 FROM scratch
 COPY --from=build /runtime/ /
 COPY --from=build /src/build/bundle /app
+COPY --from=build /src/web /app/web
 COPY --from=build --chown=10001:10001 /empty-data /data
 
 USER 10001:10001

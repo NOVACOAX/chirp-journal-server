@@ -17,6 +17,7 @@ class ServerConfig {
     this.signupCode,
     this.maxMediaBytes = 2 * 1024 * 1024 * 1024,
     this.trustProxy = false,
+    this.webDir = 'web',
   });
 
   /// | Variable | Default | |
@@ -49,6 +50,7 @@ class ServerConfig {
       maxMediaBytes:
           int.parse(value('CHIRP_MAX_MEDIA_MB') ?? '2048') * 1024 * 1024,
       trustProxy: value('CHIRP_TRUST_PROXY') == 'true',
+      webDir: value('CHIRP_WEB_DIR') ?? 'web',
     );
   }
 
@@ -59,4 +61,7 @@ class ServerConfig {
   final String? signupCode;
   final int maxMediaBytes;
   final bool trustProxy;
+
+  /// The web page's files (index.html, app.js, …).
+  final String webDir;
 }
