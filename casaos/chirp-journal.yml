@@ -49,7 +49,7 @@ services:
       ports:
         - container: "8080"
           description:
-            en_us: API (the app's server address)
+            en_us: API and web page (the app's server address)
       volumes:
         - container: /data
           description:
@@ -69,7 +69,7 @@ x-casaos:
   tagline:
     en_us: End-to-end encrypted sync server for Chirp Journal
   description:
-    en_us: Stores your Chirp Journal entries and media, encrypted on your phone before they leave it. There is no web page; add the address in the app under Settings → Sync → Your server.
+    en_us: Stores your Chirp Journal entries and media, encrypted on your phone before they leave it. Add the address in the app under Settings → Sync → Your server. The web page manages your account, API keys and (for admins) users.
   port_map: "8795"
   scheme: http
-  index: /v1/info
+  index: /
