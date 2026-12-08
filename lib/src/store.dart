@@ -126,7 +126,20 @@ class Store {
 
   int get _now => DateTime.now().millisecondsSinceEpoch;
 
+  /// Brings the schema up to date in one transaction, so a failed
+  /// step leaves the database as it was instead of half migrated.
   void _migrate() {
+    db.execute('BEGIN IMMEDIATE');
+    try {
+      _migrateSteps();
+      db.execute('COMMIT');
+    } catch (_) {
+      db.execute('ROLLBACK');
+      rethrow;
+    }
+  }
+
+  void _migrateSteps() {
     final version = db.select('PRAGMA user_version').first.values.first as int;
     if (version < 1) {
       db.execute('''
@@ -200,6 +213,15 @@ class Store {
       db.execute('''
         ALTER TABLE records ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version = 3;
+      ''');
+    }
+    if (version < 4) {
+      // * The app install a session belongs to, so signing in again on the
+      // * same install replaces its old session instead of adding one.
+      db.execute('''
+        ALTER TABLE sessions ADD COLUMN device_id TEXT;
+        CREATE INDEX sessions_by_device ON sessions (user_id, device_id);
+        PRAGMA user_version = 4;
       ''');
     }
   }
@@ -300,16 +322,43 @@ class Store {
   void deleteUser(int userId) =>
       db.execute('DELETE FROM users WHERE id = ?', [userId]);
 
-  /// A new session token for [userId]. Only its hash is stored.
-  String createSession(int userId, String deviceName) {
+  /// A new session token for [userId]. Only its hash is stored. With a
+  /// [deviceId] (an app install), that install's earlier sessions end.
+  String createSession(int userId, String deviceName, {String? deviceId}) {
     final token = randomToken();
+    if (deviceId != null) _endDeviceSessions(userId, deviceId);
     db.execute(
-      'INSERT INTO sessions (token_hash, user_id, device_name, created_at, '
-      'last_used_at) VALUES (?, ?, ?, ?, ?)',
-      [sha256Hex(utf8.encode(token)), userId, deviceName, _now, _now],
+      'INSERT INTO sessions (token_hash, user_id, device_name, device_id, '
+      'created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [sha256Hex(utf8.encode(token)), userId, deviceName, deviceId, _now, _now],
     );
     return token;
   }
+
+  /// Marks the session [token] as app install [deviceId], called
+  /// [deviceName], and ends that install's other sessions.
+  void setSessionDevice(
+    int userId,
+    String token,
+    String deviceId,
+    String deviceName,
+  ) {
+    final hash = sha256Hex(utf8.encode(token));
+    db.execute(
+      'DELETE FROM sessions WHERE user_id = ? AND device_id = ? '
+      'AND token_hash != ?',
+      [userId, deviceId, hash],
+    );
+    db.execute(
+      'UPDATE sessions SET device_id = ?, device_name = ? WHERE token_hash = ?',
+      [deviceId, deviceName, hash],
+    );
+  }
+
+  void _endDeviceSessions(int userId, String deviceId) => db.execute(
+    'DELETE FROM sessions WHERE user_id = ? AND device_id = ?',
+    [userId, deviceId],
+  );
 
   /// The user [token] belongs to, or null. Disabled accounts have none.
   int? sessionUser(String token) {
@@ -459,6 +508,15 @@ class Store {
         'name = excluded.name, last_sync_at = excluded.last_sync_at',
         [userId, id, name, lastSyncAt],
       );
+
+  /// Forgets device [id]. Returns whether there was one.
+  bool deleteDevice(int userId, String id) {
+    db.execute('DELETE FROM devices WHERE user_id = ? AND id = ?', [
+      userId,
+      id,
+    ]);
+    return db.updatedRows > 0;
+  }
 
   List<Map<String, Object>> devices(int userId) => [
     for (final row in db.select(

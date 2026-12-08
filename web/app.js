@@ -141,9 +141,16 @@ async function loadAccount() {
   );
   $('devices').replaceChildren(
     ...(devices.length
-      ? devices.map((d) => el('tr', {}, el('td', { textContent: d.name || d.id }),
-          el('td', { textContent: when(d.lastSyncAt) })))
-      : [el('tr', {}, el('td', { colSpan: 2, className: 'muted', textContent: 'No phone has synced yet.' }))]),
+      ? devices.map((d) => {
+          const button = el('button', { textContent: 'Forget' });
+          button.addEventListener('click', async () => {
+            await api('DELETE', `/v1/devices/${encodeURIComponent(d.id)}`);
+            loadAccount();
+          });
+          return el('tr', {}, el('td', { textContent: d.name || d.id }),
+            el('td', { textContent: when(d.lastSyncAt) }), el('td', {}, button));
+        })
+      : [el('tr', {}, el('td', { colSpan: 3, className: 'muted', textContent: 'No phone has synced yet.' }))]),
   );
 }
 

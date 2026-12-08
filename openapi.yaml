@@ -105,7 +105,9 @@ paths:
                     items: { type: string }
                     description: '`locked-records`: records carry a `locked`
                       flag and API keys see locked ones only with
-                      records:read-locked.'
+                      records:read-locked. `device-sessions`: sign-ins
+                      take a `deviceId`, and each app install keeps one
+                      session.'
                   mode: { enum: [single, multi] }
                   signupOpen: { type: boolean }
                   signupNeedsCode: { type: boolean }
@@ -152,6 +154,11 @@ paths:
                   $ref: '#/components/schemas/Base64'
                   description: The journal key, encrypted with the unlock key.
                 deviceName: { type: string, maxLength: 100 }
+                deviceId:
+                  type: string
+                  pattern: '^[0-9a-f]{16,64}$'
+                  description: The app install signing in. Its earlier
+                    sessions end, so an install has one session.
                 signupCode: { type: string }
       responses:
         '201':
@@ -186,6 +193,11 @@ paths:
                 username: { type: string }
                 authKey: { $ref: '#/components/schemas/Base64' }
                 deviceName: { type: string }
+                deviceId:
+                  type: string
+                  pattern: '^[0-9a-f]{16,64}$'
+                  description: The app install signing in. Its earlier
+                    sessions end, so an install has one session.
       responses:
         '200':
           description: Signed in
@@ -215,6 +227,25 @@ paths:
       summary: End this session
       responses:
         '204': { description: Signed out }
+
+  /v1/auth/session:
+    put:
+      summary: Tie this session to its app install
+      description: For sessions made before sign-ins sent a deviceId. Ends
+        the install's other sessions and renames this one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId: { type: string, pattern: '^[0-9a-f]{16,64}$' }
+                deviceName: { type: string, maxLength: 100 }
+      responses:
+        '204': { description: Stored }
+        '400': { $ref: '#/components/responses/Error' }
 
   /v1/auth/password:
     put:
@@ -422,6 +453,15 @@ paths:
                 lastSyncAt: { type: string, format: date-time }
       responses:
         '204': { description: Stored }
+    delete:
+      summary: Forget a device
+      description: It stops holding up deletion markers. It comes back if it
+        syncs again.
+      parameters:
+        - { name: id, in: path, required: true, schema: { $ref: '#/components/schemas/RecordId' } }
+      responses:
+        '204': { description: Forgotten }
+        '404': { $ref: '#/components/responses/Error' }
 
   /v1/account:
     get:

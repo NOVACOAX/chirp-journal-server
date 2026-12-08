@@ -51,6 +51,7 @@ class Principal {
 
 final _idPattern = RegExp(r'^[A-Za-z0-9._:-]{1,200}$');
 final _mediaIdPattern = RegExp(r'^[0-9a-f]{64}$');
+final _deviceIdPattern = RegExp(r'^[0-9a-f]{16,64}$');
 
 /// An error answered as `{"error": code, "message": ...}`.
 class ApiError implements Exception {
@@ -96,6 +97,7 @@ class Api {
       ..post('/v1/auth/login', _login)
       ..post('/v1/auth/logout', _authed(_logout))
       ..put('/v1/auth/password', _authed(_changePassword))
+      ..put('/v1/auth/session', _authed(_putSession))
       ..get('/v1/account', _authed(_account))
       ..post('/v1/account/delete', _authed(_deleteAccount))
       ..get('/v1/profile', _authed(_getProfile, scope: 'profile:read'))
@@ -119,6 +121,7 @@ class Api {
       ..delete('/v1/media/<id>', _authed(_deleteMedia, scope: 'media:write'))
       ..get('/v1/devices', _authed(_listDevices))
       ..put('/v1/devices/<id>', _authed(_putDevice))
+      ..delete('/v1/devices/<id>', _authed(_deleteDevice))
       ..get('/v1/admin/users', _authed(_adminUsers, admin: true))
       ..patch('/v1/admin/users/<id>', _authed(_adminUpdateUser, admin: true))
       ..delete('/v1/admin/users/<id>', _authed(_adminDeleteUser, admin: true))
@@ -323,7 +326,9 @@ class Api {
     'apiVersion': 1,
     // * Records carry a "locked" flag, and API keys see locked ones only
     // * with records:read-locked.
-    'features': ['locked-records'],
+    // * "device-sessions": sign-ins can name the app install (deviceId), and
+    // * an install keeps one session.
+    'features': ['locked-records', 'device-sessions'],
     'mode': config.mode.name,
     'signupOpen': _signupOpen,
     'signupNeedsCode': _signupPolicy == 'code',
@@ -396,7 +401,11 @@ class Api {
     if (userId == null) {
       throw ApiError(409, 'username_taken', 'That username is taken.');
     }
-    final token = store.createSession(userId, deviceName);
+    final token = store.createSession(
+      userId,
+      deviceName,
+      deviceId: _deviceId(body),
+    );
     return _json(201, {'token': token});
   }
 
@@ -404,6 +413,21 @@ class Api {
     final name = body['deviceName'];
     if (name is! String || name.isEmpty) return 'Unknown device';
     return name.length > 100 ? name.substring(0, 100) : name;
+  }
+
+  /// The app install signing in, if it said. Optional, so older apps and
+  /// the web page (which signs in once per tab) keep working.
+  String? _deviceId(Map<String, dynamic> body) {
+    final id = body['deviceId'];
+    if (id == null) return null;
+    if (id is! String || !_deviceIdPattern.hasMatch(id)) {
+      throw ApiError(
+        400,
+        'bad_request',
+        '"deviceId" must be 16 to 64 hex digits.',
+      );
+    }
+    return id;
   }
 
   User _verify(String username, List<int> authKey, String limitKey) {
@@ -430,7 +454,11 @@ class Api {
     final authKey = _base64Field(body, 'authKey', length: 32);
     final user = _verify(username, authKey, 'login:$ip');
     _limiter.clear('login-user:${username.toLowerCase()}');
-    final token = store.createSession(user.id, _deviceName(body));
+    final token = store.createSession(
+      user.id,
+      _deviceName(body),
+      deviceId: _deviceId(body),
+    );
     return _ok({
       'token': token,
       'username': user.username,
@@ -443,6 +471,23 @@ class Api {
 
   Response _logout(Request request, int userId) {
     store.deleteSession(request.context['token'] as String);
+    return Response(204);
+  }
+
+  /// Names the app install this session belongs to, for sessions made
+  /// before sign-ins could say. Ends that install's other sessions.
+  Future<Response> _putSession(Request request, int userId) async {
+    final body = await _body(request);
+    final deviceId = _deviceId(body);
+    if (deviceId == null) {
+      throw ApiError(400, 'bad_request', '"deviceId" is required.');
+    }
+    store.setSessionDevice(
+      userId,
+      request.context['token'] as String,
+      deviceId,
+      _deviceName(body),
+    );
     return Response(204);
   }
 
@@ -846,6 +891,15 @@ class Api {
 
   Response _listDevices(Request request, int userId) =>
       _ok({'devices': store.devices(userId)});
+
+  /// Forgets a phone that no longer syncs, so it stops showing and stops
+  /// holding up tombstone purges. It comes back if it syncs again.
+  Response _deleteDevice(Request request, int userId) {
+    if (!store.deleteDevice(userId, _id(request))) {
+      throw ApiError(404, 'not_found', 'No such device.');
+    }
+    return Response(204);
+  }
 
   Future<Response> _putDevice(Request request, int userId) async {
     final id = _id(request);

@@ -59,6 +59,16 @@ builds this checkout on the server over SSH and installs or updates the app:
 HOST=<ssh name of the server> ./casaos/deploy.sh
 ```
 
+`CHIRP_MODE` and `CHIRP_SIGNUP_CODE` can go in `casaos/.env` (with `HOST`);
+otherwise each deploy sets the app back to single mode.
+
+The server updates its database itself when it starts. Before each update,
+the script compares the database's schema version with the new build's.
+When the build would migrate it, the script backs the database up to
+`/DATA/AppData/chirp-journal/backups/`, migrates a copy with the new build,
+and stops, leaving the server as it was, unless the copy comes out at the
+new version with the same accounts, entries, files and keys.
+
 ### Settings
 
 | Variable | Default | |
@@ -78,7 +88,10 @@ in with the same email and password as the app. Your password stays in the
 browser: the page derives the same keys the app does.
 
 - **Account**: signed-in phones and browsers (sign any of them out), phones
-  that sync, change password, delete your account from the server.
+  that sync (forget ones you no longer use), change password, delete your
+  account from the server. Each app install keeps one session, so a phone
+  shows at most twice: once for the app and once for a debug build, which
+  is labelled "(debug)".
 - **API keys**: create and delete keys for other apps and scripts (below).
 - **Users** (admins): every account with its entry, file and phone counts;
   make admins, turn accounts off, sign them out everywhere, delete them.

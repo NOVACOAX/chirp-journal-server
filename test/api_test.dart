@@ -435,6 +435,111 @@ void main() {
     });
   });
 
+  test('a device can be forgotten', () async {
+    final token = await register('ana');
+    await send(
+      'PUT',
+      '/v1/devices/d1',
+      token: token,
+      json: {'name': 'Pixel', 'lastSyncAt': '2026-06-01T10:00:00Z'},
+    );
+
+    expect(
+      (await send('DELETE', '/v1/devices/d1', token: token)).statusCode,
+      204,
+    );
+    expect(
+      (await send('DELETE', '/v1/devices/d1', token: token)).statusCode,
+      404,
+    );
+    final r = await body(await send('GET', '/v1/devices', token: token));
+    expect(r['devices'], isEmpty);
+  });
+
+  group('sessions per app install', () {
+    const phone = '0123456789abcdef0123456789abcdef';
+    const debugApp = 'fedcba9876543210fedcba9876543210';
+
+    Future<String> login({String? deviceId, String name = 'Pixel'}) async {
+      final r = await send(
+        'POST',
+        '/v1/auth/login',
+        json: {
+          'username': 'ana',
+          'authKey': key(2),
+          'deviceName': name,
+          'deviceId': ?deviceId,
+        },
+      );
+      expect(r.statusCode, 200);
+      return (await body(r))['token'] as String;
+    }
+
+    Future<List<String>> sessionNames(String token) async => [
+      for (final s in (await body(
+        await send('GET', '/v1/sessions', token: token),
+      ))['sessions'])
+        s['deviceName'] as String,
+    ];
+
+    Future<int> status(String token) async =>
+        (await send('GET', '/v1/devices', token: token)).statusCode;
+
+    test('signing in again on an install replaces its session', () async {
+      final first = await register('ana');
+      final a = await login(deviceId: phone);
+      final b = await login(deviceId: phone);
+      final debug = await login(deviceId: debugApp, name: 'Pixel (debug)');
+
+      expect(await status(a), 401);
+      expect(await status(b), 200);
+      expect(await status(debug), 200);
+      // * The sign-up session named no install, so it stays.
+      expect(await status(first), 200);
+      expect(await sessionNames(b), hasLength(3));
+    });
+
+    test('without a deviceId every sign-in adds a session', () async {
+      await register('ana');
+      final a = await login();
+      final b = await login();
+
+      expect(await status(a), 200);
+      expect(await sessionNames(b), hasLength(3));
+    });
+
+    test('an older session can be tied to its install', () async {
+      final old = await register('ana');
+      final other = await login(deviceId: phone);
+
+      final r = await send(
+        'PUT',
+        '/v1/auth/session',
+        token: old,
+        json: {'deviceId': phone, 'deviceName': 'Pixel (debug)'},
+      );
+
+      expect(r.statusCode, 204);
+      expect(await status(other), 401);
+      expect(await sessionNames(old), ['Pixel (debug)']);
+    });
+
+    test('a bad deviceId is refused', () async {
+      await register('ana');
+      final r = await send(
+        'POST',
+        '/v1/auth/login',
+        json: {'username': 'ana', 'authKey': key(2), 'deviceId': 'not hex'},
+      );
+      expect(r.statusCode, 400);
+    });
+
+    test('the server says it supports this', () async {
+      final r = await body(await send('GET', '/v1/info'));
+      expect(r['features'], contains('device-sessions'));
+    });
+  });
+
   group('admin, keys and profile', () {
     late String admin;
     setUp(() async {
